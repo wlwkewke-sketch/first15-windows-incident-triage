@@ -1,0 +1,13 @@
+{"Timestamp": "2025-06-15T09:00:00Z", "EventID": 4625, "Channel": "Security", "Computer": "WS-TEST01", "TargetUserName": "a.lopez", "LogonType": "3", "IpAddress": "203.0.113.10"}
+{"Timestamp": "2025-06-15T09:01:00Z", "EventID": 4625, "Channel": "Security", "Computer": "WS-TEST01", "TargetUserName": "a.lopez", "LogonType": "3", "IpAddress": "203.0.113.10"}
+{"Timestamp": "2025-06-15T09:02:00Z", "EventID": 4625, "Channel": "Security", "Computer": "WS-TEST01", "TargetUserName": "a.lopez", "LogonType": "3", "IpAddress": "203.0.113.10"}
+{"Timestamp": "2025-06-15T09:03:00Z", "EventID": 4625, "Channel": "Security", "Computer": "WS-TEST01", "TargetUserName": "a.lopez", "LogonType": "3", "IpAddress": "203.0.113.10"}
+{"Timestamp": "2025-06-15T09:04:00Z", "EventID": 4625, "Channel": "Security", "Computer": "WS-TEST01", "TargetUserName": "a.lopez", "LogonType": "3", "IpAddress": "203.0.113.10"}
+{"Timestamp": "2025-06-15T09:05:00Z", "EventID": 4625, "Channel": "Security", "Computer": "WS-TEST01", "TargetUserName": "a.lopez", "LogonType": "3", "IpAddress": "203.0.113.10"}
+{"Timestamp": "2025-06-15T09:06:00Z", "EventID": 4625, "Channel": "Security", "Computer": "WS-TEST01", "TargetUserName": "a.lopez", "LogonType": "3", "IpAddress": "203.0.113.10"}
+{"Timestamp": "2025-06-15T09:07:00Z", "EventID": 4625, "Channel": "Security", "Computer": "WS-TEST01", "TargetUserName": "a.lopez", "LogonType": "3", "IpAddress": "203.0.113.10"}
+{"Timestamp": "2025-06-15T09:08:00Z", "EventID": 4625, "Channel": "Security", "Computer": "WS-TEST01", "TargetUserName": "a.lopez", "LogonType": "3", "IpAddress": "203.0.113.10"}
+{"Timestamp": "2025-06-15T09:09:00Z", "EventID": 4625, "Channel": "Security", "Computer": "WS-TEST01", "TargetUserName": "a.lopez", "LogonType": "3", "IpAddress": "203.0.113.10"}
+{"Timestamp": "2025-06-15T09:12:00Z", "EventID": 4624, "Channel": "Security", "Computer": "WS-TEST01", "TargetUserName": "a.lopez", "LogonType": "3", "IpAddress": "203.0.113.10"}
+{"Timestamp": "2025-06-15T09:15:10Z", "EventID": 1, "Channel": "Microsoft-Windows-Sysmon/Operational", "Computer": "WS-TEST01", "Image": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", "CommandLine": "powershell.exe -EncodedCommand SQBFAFgAIAAoAEkAVwBSACAAaAB0AHQAcAA6AC8ALwAyADAAMwAuADAALgAxADEAMwAuADEAMAAvAHAALgBwAHMAMQApAA==", "ParentImage": "C:\\Program Files\\Microsoft Office\\root\\Office16\\WINWORD.EXE"}
+{"Timestamp": "2025-06-15T09:18:00Z", "EventID": 7045, "Channel": "System", "Computer": "WS-TEST01", "ServiceName": "UpdateSvc", "ImagePath": "C:\\Users\\Public\\update.exe", "ServiceType": "user", "StartType": "auto"}

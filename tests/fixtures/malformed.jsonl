@@ -1,0 +1,5 @@
+{"Timestamp": "2025-06-15T10:00:00Z", "EventID": 4624, "Channel": "Security", "Computer": "WS-TEST01", "TargetUserName": "j.doe", "LogonType": "2", "IpAddress": "127.0.0.1"}
+{not json
+
+{"Timestamp": "2025-06-15T10:01:00Z", "Channel": "Security"}
+{"Timestamp": "2025-06-15T10:02:00Z", "EventID": 1, "Channel": "Microsoft-Windows-Sysmon/Operational", "Computer": "WS-TEST01", "Image": "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe", "CommandLine": "\"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe\"", "ParentImage": "C:\\Windows\\explorer.exe"}

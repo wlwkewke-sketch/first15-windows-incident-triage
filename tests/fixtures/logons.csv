@@ -1,0 +1,4 @@
+Timestamp,EventID,Channel,Computer,TargetUserName,LogonType,IpAddress
+2025-06-15T12:00:00Z,4625,Security,WS-TEST01,j.doe,3,198.51.100.9
+2025-06-15T12:01:00Z,4625,Security,WS-TEST01,j.doe,3,198.51.100.9
+2025-06-15T12:02:00Z,4625,Security,WS-TEST01,j.doe,3,198.51.100.9

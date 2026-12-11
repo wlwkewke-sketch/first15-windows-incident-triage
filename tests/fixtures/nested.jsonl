@@ -1,0 +1,1 @@
+{"Id": 4624, "TimeCreated": "2025-06-15T09:12:00Z", "ComputerName": "WS-TEST01", "ProviderName": "Microsoft-Windows-Security-Auditing", "Message": "An account was successfully logged on.", "Properties": [{"Value": "S-1-5-18"}, {"Value": "a.lopez"}]}
