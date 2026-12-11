@@ -23,8 +23,8 @@ dev = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/kayal-cyber/first15"
-Repository = "https://github.com/kayal-cyber/first15"
+Homepage = "https://github.com/kayal-cyber/first15-windows-incident-triage"
+Repository = "https://github.com/kayal-cyber/first15-windows-incident-triage"
 
 [project.scripts]
 first15 = "first15.cli:main"

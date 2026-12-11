@@ -1,10 +1,10 @@
 # first15
 
-[![CI](https://github.com/kayal-cyber/first15/actions/workflows/ci.yml/badge.svg)](https://github.com/kayal-cyber/first15/actions/workflows/ci.yml)
+[![CI](https://github.com/kayal-cyber/first15-windows-incident-triage/actions/workflows/ci.yml/badge.svg)](https://github.com/kayal-cyber/first15-windows-incident-triage/actions/workflows/ci.yml)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![Made by KAYAL](https://img.shields.io/badge/made%20by-KAYAL-0b7285)](https://github.com/kayal-cyber)
-[![GitHub stars](https://img.shields.io/github/stars/kayal-cyber/first15?style=social)](https://github.com/kayal-cyber/first15)
+[![GitHub stars](https://img.shields.io/github/stars/kayal-cyber/first15-windows-incident-triage?style=social)](https://github.com/kayal-cyber/first15-windows-incident-triage)
 
 > Windows Security/System and Sysmon exports in, plain-English incident brief
 > out: logons, privilege changes, processes, persistence, and tamper signals,
@@ -92,14 +92,14 @@ missing rather than clean.
 With [pipx](https://pipx.pypa.io/) (recommended for CLI tools):
 
 ```bash
-pipx install git+https://github.com/kayal-cyber/first15
+pipx install git+https://github.com/kayal-cyber/first15-windows-incident-triage
 ```
 
 Or from a clone:
 
 ```bash
-git clone https://github.com/kayal-cyber/first15
-cd first15
+git clone https://github.com/kayal-cyber/first15-windows-incident-triage
+cd first15-windows-incident-triage
 pip install .
 ```
 
@@ -273,6 +273,6 @@ MIT — see [LICENSE](LICENSE).
 
 ---
 
-If first15 helped you, please give it a star on GitHub to support the project: https://github.com/kayal-cyber/first15
+If first15 helped you, please give it a star on GitHub to support the project: https://github.com/kayal-cyber/first15-windows-incident-triage
 
 Made by [KAYAL](https://github.com/kayal-cyber)
