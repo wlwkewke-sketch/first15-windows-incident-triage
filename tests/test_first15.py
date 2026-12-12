@@ -1439,3 +1439,275 @@ def test_huge_digit_record_id_and_logon_type_do_not_crash(tmp_path, capsys):
     payload = json.loads(capsys.readouterr().out)
     assert payload["summary"]["events_parsed"] == 1
     assert payload["summary"]["events_without_record_id"] == 1
+
+
+def test_source_network_address_spellings_feed_source_correlation(tmp_path):
+    for variant in ("SourceNetworkAddress", "Source Network Address"):
+        rows = []
+        for i in range(10):
+            rows.append(
+                {
+                    "Timestamp": f"2025-06-15T09:{i:02d}:00Z",
+                    "EventID": 4625,
+                    "Channel": "Security",
+                    "Computer": "WS1",
+                    "TargetUserName": "a.lopez",
+                    "LogonType": "3",
+                    variant: "203.0.113.10",
+                }
+            )
+        rows.append(
+            {
+                "Timestamp": "2025-06-15T09:10:00Z",
+                "EventID": 4624,
+                "Channel": "Security",
+                "Computer": "WS1",
+                "TargetUserName": "a.lopez",
+                "LogonType": "3",
+                variant: "203.0.113.10",
+            }
+        )
+        path = tmp_path / "srcnet.jsonl"
+        path.write_text("\n".join(json.dumps(r) for r in rows), encoding="utf-8")
+        result = load_paths([str(path)])
+        assert all(e.get("IpAddress") == "203.0.113.10" for e in result.events), variant
+        a = analyze(result.events, Config(), result.files, result.errors)
+        f = finding(a, "BURST_THEN_SUCCESS")
+        assert f.severity == "HIGH"
+        assert "203.0.113.10" in " ".join(f.evidence)
+
+    xml = tmp_path / "srcnet.xml"
+    xml.write_text(
+        "<Events><Event><System><EventID>4625</EventID>"
+        '<TimeCreated SystemTime="2025-06-15T09:00:00Z"/>'
+        "<Computer>WS1</Computer><Channel>Security</Channel></System>"
+        '<EventData><Data Name="TargetUserName">a.lopez</Data>'
+        '<Data Name="SourceNetworkAddress">203.0.113.10</Data></EventData>'
+        "</Event></Events>",
+        encoding="utf-8",
+    )
+    result = load_paths([str(xml)])
+    assert len(result.events) == 1
+    assert result.events[0].get("IpAddress") == "203.0.113.10"
+
+
+def test_4625_evidence_shows_status_substatus_and_counting_unchanged():
+    evs = [
+        _ev(
+            {
+                "Timestamp": f"2025-06-15T09:{i:02d}:00Z",
+                "EventID": 4625,
+                "Channel": "Security",
+                "Computer": "WS1",
+                "TargetUserName": "a.lopez",
+                "LogonType": "3",
+                "IpAddress": "203.0.113.10",
+                "Status": "0xc000006d",
+                "SubStatus": "0xc0000234",
+            },
+            i,
+        )
+        for i in range(10)
+    ]
+    evs.append(
+        _ev(
+            {
+                "Timestamp": "2025-06-15T09:10:00Z",
+                "EventID": 4624,
+                "Channel": "Security",
+                "Computer": "WS1",
+                "TargetUserName": "a.lopez",
+                "LogonType": "3",
+                "IpAddress": "203.0.113.10",
+            },
+            10,
+        )
+    )
+    # Locked-out substatus still counts toward the burst: display only.
+    a = _analyze_events(evs)
+    f = finding(a, "BURST_THEN_SUCCESS")
+    joined = " ".join(f.evidence)
+    assert "Status=0xc000006d" in joined
+    assert "SubStatus=0xc0000234" in joined
+
+    a = _analyze_events(evs[:-1])
+    f = finding(a, "FAILURE_BURST")
+    joined = " ".join(f.evidence)
+    assert "Status=0xc000006d" in joined
+    assert "SubStatus=0xc0000234" in joined
+
+    spray = [
+        _ev(
+            {
+                "Timestamp": f"2025-06-15T09:{i:02d}:00Z",
+                "EventID": 4625,
+                "Channel": "Security",
+                "Computer": "WS1",
+                "TargetUserName": f"user{i}",
+                "IpAddress": "203.0.113.10",
+                "Status": "0xc000006d",
+                "SubStatus": "0xc000006a",
+            },
+            i,
+        )
+        for i in range(12)
+    ]
+    a = _analyze_events(spray)
+    f = finding(a, "LOGON_SPRAY")
+    joined = " ".join(f.evidence)
+    assert "Status=0xc000006d" in joined
+    assert "SubStatus=0xc000006a" in joined
+
+
+def test_concatenated_xml_documents_without_root_parse(tmp_path):
+    def doc(record, user):
+        return (
+            '<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">'
+            f"<System><EventID>4720</EventID><EventRecordID>{record}</EventRecordID>"
+            '<TimeCreated SystemTime="2025-06-15T09:00:00Z"/>'
+            "<Computer>WS1</Computer><Channel>Security</Channel></System>"
+            f'<EventData><Data Name="TargetUserName">{user}</Data></EventData></Event>'
+        )
+
+    path = tmp_path / "concat.xml"
+    path.write_text(doc(1001, "svc_one") + doc(1002, "svc_two"), encoding="utf-8")
+    result = load_paths([str(path)])
+    assert result.errors == []
+    assert len(result.events) == 2
+    assert {e.get("TargetUserName") for e in result.events} == {"svc_one", "svc_two"}
+
+    evil = tmp_path / "concat_evil.xml"
+    evil.write_text(
+        '<!DOCTYPE Events [<!ENTITY x "boom">]>' + doc(1001, "svc_one") + doc(1002, "svc_two"),
+        encoding="utf-8",
+    )
+    result = load_paths([str(evil)])
+    assert result.events == []
+    assert any("entity" in e for e in result.errors)
+
+
+def test_concatenated_pretty_printed_json_objects_parse(tmp_path):
+    rows = [
+        {
+            "Timestamp": "2025-06-15T09:00:00Z",
+            "EventID": 4720,
+            "Channel": "Security",
+            "Computer": "WS1",
+            "TargetUserName": "svc_one",
+        },
+        {
+            "Timestamp": "2025-06-15T09:01:00Z",
+            "EventID": 4720,
+            "Channel": "Security",
+            "Computer": "WS1",
+            "TargetUserName": "svc_two",
+        },
+    ]
+    path = tmp_path / "pretty.json"
+    path.write_text(
+        "\n".join(json.dumps(r, indent=2) for r in rows) + "\n", encoding="utf-8"
+    )
+    result = load_paths([str(path)])
+    assert result.errors == []
+    assert len(result.events) == 2
+
+
+def test_csv_type_preamble_and_leading_blank_line(tmp_path):
+    header = "Timestamp,EventID,Channel,Computer,TargetUserName\n"
+    row = "2025-06-15T09:00:00Z,4720,Security,WS1,svc_one\n"
+    for name, text in (
+        ("type.csv", "#TYPE System.Diagnostics.EventLogRecord\n" + header + row),
+        ("blank_type.csv", "\n#TYPE System.Diagnostics.EventLogRecord\n" + header + row),
+        ("blank.csv", "\n\n" + header + row),
+    ):
+        path = tmp_path / name
+        path.write_text(text, encoding="utf-8")
+        result = load_paths([str(path)])
+        assert len(result.events) == 1, name
+        assert result.events[0].get("TargetUserName") == "svc_one", name
+
+
+def test_en_us_ampm_timestamps_parse_and_month_spread_is_not_a_burst():
+    parsed = parse_timestamp("1/15/2025 9:00:00 AM")
+    assert parsed is not None and parsed.isoformat() == "2025-01-15T09:00:00+00:00"
+    parsed = parse_timestamp("1/15/2025 9:00:00 PM")
+    assert parsed is not None and parsed.hour == 21
+    parsed = parse_timestamp("1/15/2025 9:00:00.123456 AM")
+    assert parsed is not None and parsed.microsecond == 123456
+
+    monthly = [
+        _ev(
+            {
+                "Timestamp": f"{i + 1}/15/2025 9:00:00 AM",
+                "EventID": 4625,
+                "Channel": "Security",
+                "Computer": "WS1",
+                "TargetUserName": "a.lopez",
+                "IpAddress": "203.0.113.10",
+            },
+            i,
+        )
+        for i in range(10)
+    ]
+    assert codes(_analyze_events(monthly)) == []
+
+
+def test_duplicate_with_missing_channel_or_computer_excluded(tmp_path):
+    base = {
+        "Timestamp": "2025-06-15T09:00:00Z",
+        "EventID": 4720,
+        "Channel": "Security",
+        "Computer": "WS1",
+        "TargetUserName": "svc_temp",
+        "EventRecordID": "1001",
+    }
+    full = tmp_path / "full.jsonl"
+    no_channel = tmp_path / "no_channel.jsonl"
+    no_computer = tmp_path / "no_computer.jsonl"
+    full.write_text(json.dumps(base) + "\n", encoding="utf-8")
+    no_channel.write_text(
+        json.dumps({k: v for k, v in base.items() if k != "Channel"}) + "\n",
+        encoding="utf-8",
+    )
+    no_computer.write_text(
+        json.dumps({k: v for k, v in base.items() if k != "Computer"}) + "\n",
+        encoding="utf-8",
+    )
+    result = load_paths([str(full), str(no_channel), str(no_computer)])
+    assert len(result.events) == 1
+    assert result.duplicates_excluded == 2
+    a = analyze(result.events, Config(), result.files, result.errors)
+    assert codes(a).count("ACCOUNT_CREATED") == 1
+
+    other_host = tmp_path / "other.jsonl"
+    other_host.write_text(
+        json.dumps({**base, "Computer": "WS2"}) + "\n", encoding="utf-8"
+    )
+    result = load_paths([str(full), str(other_host)])
+    assert len(result.events) == 2
+    assert result.duplicates_excluded == 0
+
+    # Colour learned from a later copy must stick: after a (WS1, no channel)
+    # copy and a (no computer, Security) copy of record 1001, a WS2 copy of
+    # the same record contradicts the merged identity and is kept.
+    first = tmp_path / "first.jsonl"
+    second = tmp_path / "second.jsonl"
+    ws2 = tmp_path / "ws2.jsonl"
+    first.write_text(
+        json.dumps({k: v for k, v in base.items() if k != "Channel"}) + "\n",
+        encoding="utf-8",
+    )
+    second.write_text(
+        json.dumps({k: v for k, v in base.items() if k != "Computer"}) + "\n",
+        encoding="utf-8",
+    )
+    ws2.write_text(
+        json.dumps(
+            {k: v for k, v in {**base, "Computer": "WS2"}.items() if k != "Channel"}
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    result = load_paths([str(first), str(second), str(ws2)])
+    assert len(result.events) == 2
+    assert result.duplicates_excluded == 1

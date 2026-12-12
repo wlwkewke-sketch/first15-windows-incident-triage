@@ -300,6 +300,12 @@ def _source_key(ev: Event) -> str:
     return _norm_source(ev.get("IpAddress")).lower()
 
 
+def _failure_status_bits(ev: Event) -> str:
+    return "".join(
+        f" {name}={ev.get(name)}" for name in ("Status", "SubStatus") if ev.get(name)
+    )
+
+
 def _same_host(a: Event, b: Event) -> bool:
     # Missing computer names cannot contradict each other; two different
     # named hosts are not the same logon story.
@@ -575,9 +581,14 @@ def analyze(
                                     f" LogonType={prior[0].get('LogonType')}"
                                     if prior[0].get("LogonType")
                                     else ""
-                                ),
+                                )
+                                + _failure_status_bits(prior[0]),
                             ),
-                            _line(prior[-1], f"last of {len(prior)} failures before the success"),
+                            _line(
+                                prior[-1],
+                                f"last of {len(prior)} failures before the success"
+                                + _failure_status_bits(prior[-1]),
+                            ),
                             _line(
                                 succ,
                                 f"SUCCESS user={user} source={src}"
@@ -631,12 +642,14 @@ def analyze(
                     _line(
                         subset[0],
                         f"first failure in window user={user}"
-                        + (f" source={src}" if src else ""),
+                        + (f" source={src}" if src else "")
+                        + _failure_status_bits(subset[0]),
                     ),
                     _line(
                         subset[-1],
                         f"last failure in window; {len(subset)} failures in window, "
-                        f"{len(evs)} in total for this account/source/host",
+                        f"{len(evs)} in total for this account/source/host"
+                        + _failure_status_bits(subset[-1]),
                     ),
                 ],
                 action="Check for a matching success outside the export window; confirm the "
@@ -677,9 +690,13 @@ def analyze(
                         _line(
                             subset[0],
                             f"{len(subset)} failures from {ip} across {len(users)} accounts "
-                            f"in window ({len(evs)} in total from this source)",
+                            f"in window ({len(evs)} in total from this source)"
+                            + _failure_status_bits(subset[0]),
                         ),
-                        _line(subset[-1], "last failure in the window"),
+                        _line(
+                            subset[-1],
+                            "last failure in the window" + _failure_status_bits(subset[-1]),
+                        ),
                         "accounts: " + ", ".join(sorted(users)[:20]),
                     ],
                     action="Block or investigate the source, force password resets for accounts "

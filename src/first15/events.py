@@ -32,6 +32,7 @@ _ALIASES = {
     "provider": "Provider",
     "sourceaddress": "IpAddress",
     "ipaddress": "IpAddress",
+    "sourcenetworkaddress": "IpAddress",
     "targetusername": "TargetUserName",
     "subjectusername": "SubjectUserName",
     "subjectdomainname": "SubjectDomainName",
@@ -196,6 +197,8 @@ def parse_timestamp(raw: str) -> datetime | None:
             "%Y/%m/%d %H:%M:%S",
             "%m/%d/%Y %H:%M:%S",
             "%d/%m/%Y %H:%M:%S",
+            "%m/%d/%Y %I:%M:%S %p",
+            "%m/%d/%Y %I:%M:%S.%f %p",
         ):
             try:
                 parsed = datetime.strptime(text, fmt)
@@ -477,6 +480,8 @@ def _parse_json_text(text: str, source_file: str, result: ParseResult) -> None:
     else:
         _events_from_object(parsed, source_file, result)
         return
+    events_before = len(result.events)
+    errors_before = len(result.errors)
     for line_no, line in enumerate(stripped.splitlines(), 1):
         if not line.strip():
             continue
@@ -491,6 +496,32 @@ def _parse_json_text(text: str, source_file: str, result: ParseResult) -> None:
             result.errors.append(f"{source_file}:{line_no}: invalid JSON (line excluded)")
             continue
         _events_from_object(item, source_file, result)
+    if len(result.events) != events_before or stripped[:1] not in "{[":
+        return
+    # Pretty-printed objects concatenated back to back (one ConvertTo-Json
+    # per record) are neither one JSON value nor JSONL. Decode them in
+    # sequence; only use this when per-line handling found no events, and
+    # drop the per-line errors it produced.
+    sequence_text = _truncate_deep_json(stripped)
+    decoder = json.JSONDecoder()
+    values: list[object] = []
+    index = 0
+    try:
+        while index < len(sequence_text):
+            while index < len(sequence_text) and sequence_text[index].isspace():
+                index += 1
+            if index >= len(sequence_text):
+                break
+            value, index = decoder.raw_decode(sequence_text, index)
+            values.append(value)
+    except (RecursionError, ValueError):
+        return
+    if not values:
+        return
+    del result.events[events_before:]
+    del result.errors[errors_before:]
+    for value in values:
+        _events_from_object(value, source_file, result)
 
 
 def _local(tag: str) -> str:
@@ -509,8 +540,20 @@ def _parse_xml_text(text: str, source_file: str, result: ParseResult) -> None:
     try:
         root = ET.fromstring(body.encode("utf-8", errors="replace"))
     except (ET.ParseError, UnicodeError, ValueError, RecursionError) as exc:
-        result.errors.append(f"{source_file}: invalid XML ({exc})")
-        return
+        if "junk after document element" not in str(exc):
+            result.errors.append(f"{source_file}: invalid XML ({exc})")
+            return
+        # Per-record dumps (<Event> after <Event>, no wrapper) are one
+        # document too many. Retry under a synthetic root; the entity
+        # refusal above has already run on the whole body.
+        wrapped = re.sub(r"<\?xml[^>]*\?>", "", body)
+        try:
+            root = ET.fromstring(
+                f"<Events>{wrapped}</Events>".encode("utf-8", errors="replace")
+            )
+        except (ET.ParseError, UnicodeError, ValueError, RecursionError):
+            result.errors.append(f"{source_file}: invalid XML ({exc})")
+            return
     event_elems = [el for el in root.iter() if _local(el.tag) == "Event"]
     if not event_elems:
         result.errors.append(f"{source_file}: no Event elements in XML")
@@ -574,16 +617,27 @@ def _parse_csv_text(text: str, source_file: str, result: ParseResult) -> None:
         return
     import io
 
+    # PowerShell Export-Csv writes a "#TYPE ..." first line and hand-built
+    # exports can start with blank lines; neither is the header row.
+    start = 0
+    while start < len(lines) and not lines[start].strip():
+        start += 1
+    if start < len(lines) and lines[start].lstrip().startswith("#TYPE"):
+        start += 1
+        while start < len(lines) and not lines[start].strip():
+            start += 1
+    body_lines = lines[start:]
+
     # Comma is the wevtutil/PowerShell Export-Csv delimiter. Some European
     # Excel re-exports use ';' (or a tab); pick the delimiter that best
     # describes the header line instead of failing every row.
-    header = next((ln for ln in lines if ln.strip()), "")
+    header = next((ln for ln in body_lines if ln.strip()), "")
     delimiter = ","
     counts = {d: header.count(d) for d in (",", ";", "\t")}
     best = max(counts, key=lambda d: counts[d])
     if counts[best] > counts[","]:
         delimiter = best
-    reader = csv.DictReader(io.StringIO(text), delimiter=delimiter)
+    reader = csv.DictReader(io.StringIO("\n".join(body_lines)), delimiter=delimiter)
     try:
         # Reading the header can itself raise csv.Error (an oversized
         # header field, a NUL byte), so it belongs inside the same guard
@@ -688,17 +742,32 @@ def _dedupe_events(result: ParseResult) -> None:
     # same path named twice) must not double-count. EventRecordID is unique
     # per log on one host, so (record, computer, channel) identifies a
     # record; without a record ID there is no honest way to call two
-    # similar events the same event, so they are kept.
-    seen: set[tuple[str, str, str]] = set()
+    # similar events the same event, so they are kept. A copy that omits
+    # Computer or Channel does not contradict the other copy, so missing
+    # counts as matching on either side; present values from a duplicate
+    # copy enrich the kept identity for later copies.
+    seen: dict[str, list[list[str]]] = {}
     unique: list[Event] = []
     for ev in result.events:
         record = ev.get("EventRecordID").strip().lower()
-        if record and (ev.computer or ev.channel):
-            key = (record, ev.computer.strip().lower(), ev.channel.strip().lower())
-            if key in seen:
+        if record:
+            computer = ev.computer.strip().lower()
+            channel = ev.channel.strip().lower()
+            match: list[str] | None = None
+            for entry in seen.get(record, []):
+                if (entry[0] or computer or entry[1] or channel) and (
+                    not entry[0] or not computer or entry[0] == computer
+                ) and (not entry[1] or not channel or entry[1] == channel):
+                    match = entry
+                    break
+            if match is not None:
                 result.duplicates_excluded += 1
+                if computer and not match[0]:
+                    match[0] = computer
+                if channel and not match[1]:
+                    match[1] = channel
                 continue
-            seen.add(key)
+            seen.setdefault(record, []).append([computer, channel])
         unique.append(ev)
     result.events = unique
 
