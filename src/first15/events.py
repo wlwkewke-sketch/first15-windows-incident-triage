@@ -104,19 +104,47 @@ def _clean_field(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+def _container_too_deep(value: object, limit: int = 20) -> bool:
+    # Iterative, so measuring a hostile value cannot recurse.
+    stack: list[tuple[object, int]] = [(value, 1)]
+    while stack:
+        node, depth = stack.pop()
+        if depth > limit:
+            return True
+        if isinstance(node, dict):
+            stack.extend((child, depth + 1) for child in node.values())
+        elif isinstance(node, (list, tuple)):
+            stack.extend((child, depth + 1) for child in node)
+    return False
+
+
 def _stringify(value: object) -> str:
-    if value is None:
+    # Unwrap Value/#text wrappers in a bounded loop instead of recursing:
+    # exporter objects can nest those wrappers far deeper than the Python
+    # recursion limit, and the C JSON decoder's own depth limit varies by
+    # platform. Anything still nested after the bound is dropped.
+    for _ in range(100):
+        if value is None:
+            return ""
+        if isinstance(value, bool):
+            return str(value).lower()
+        if isinstance(value, (int, float)):
+            return str(value)
+        if isinstance(value, str):
+            return value
+        if isinstance(value, dict) and set(value) == {"Value"}:
+            value = value["Value"]
+            continue
+        if isinstance(value, dict) and "#text" in value:
+            value = value["#text"]
+            continue
+        break
+    else:
         return ""
-    if isinstance(value, bool):
-        return str(value).lower()
-    if isinstance(value, (int, float)):
-        return str(value)
-    if isinstance(value, str):
-        return value
-    if isinstance(value, dict) and set(value) == {"Value"}:
-        return _stringify(value["Value"])
-    if isinstance(value, dict) and "#text" in value:
-        return _stringify(value["#text"])
+    if isinstance(value, (dict, list, tuple)) and _container_too_deep(value):
+        # A field nested this deep is not evidence text; drop the field
+        # rather than serialising an arbitrarily deep structure.
+        return ""
     try:
         return json.dumps(value, ensure_ascii=False, sort_keys=True)
     except (RecursionError, TypeError, ValueError):
@@ -178,7 +206,12 @@ def parse_timestamp(raw: str) -> datetime | None:
             return None
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=UTC)
-    return parsed.astimezone(UTC)
+    try:
+        return parsed.astimezone(UTC)
+    except OverflowError:
+        # A year-9999 (or year-1) local time whose UTC conversion falls
+        # outside the representable range is unparseable, not fatal.
+        return None
 
 
 @dataclass
@@ -219,19 +252,25 @@ class InputError(Exception):
 
 
 def _event_id_from(value: object) -> int | None:
-    if isinstance(value, bool):
+    # Bounded loop for the same reason as _stringify: #text/Value wrappers
+    # around an ID can nest arbitrarily deep in a hostile export.
+    for _ in range(100):
+        if isinstance(value, bool):
+            return None
+        if isinstance(value, int):
+            return value
+        if isinstance(value, float) and value.is_integer():
+            return int(value)
+        if isinstance(value, str):
+            match = re.match(r"^\s*(\d+)(?:\.0+)?\s*$", value)
+            if match:
+                digits = match.group(1).lstrip("0") or "0"
+                return int(digits) if len(digits) <= 18 else None
+            return None
+        if isinstance(value, dict):
+            value = value.get("#text") or value.get("Value")
+            continue
         return None
-    if isinstance(value, int):
-        return value
-    if isinstance(value, float) and value.is_integer():
-        return int(value)
-    if isinstance(value, str):
-        match = re.match(r"^\s*(\d+)(?:\.0+)?\s*$", value)
-        if match:
-            digits = match.group(1).lstrip("0") or "0"
-            return int(digits) if len(digits) <= 18 else None
-    if isinstance(value, dict):
-        return _event_id_from(value.get("#text") or value.get("Value"))
     return None
 
 
@@ -339,40 +378,119 @@ def _events_from_object(
     result.errors.append(f"{source_file}: JSON item is not an object (item excluded)")
 
 
+# The C JSON decoder accepts far deeper nesting on some platforms than on
+# others, so depth is capped by scanning the text first. Brackets inside
+# string literals do not count. The cap matches the depth guard in
+# _events_from_object: real flat event exports nest only a few levels.
+_JSON_MAX_DEPTH = 100
+_JSON_TOKEN_RE = re.compile(r'"(?:\\.|[^"\\])*"|[\[{]|[\]}]')
+
+
+def _json_depth_exceeds(text: str) -> bool:
+    depth = 0
+    for match in _JSON_TOKEN_RE.finditer(text):
+        token = match.group(0)
+        if token[0] == '"':
+            continue
+        if token in "[{":
+            depth += 1
+            if depth > _JSON_MAX_DEPTH:
+                return True
+        elif depth:
+            depth -= 1
+    return False
+
+
+def _truncate_deep_json(text: str) -> str:
+    # Replace any container nested past the cap with null, keeping the rest
+    # of the text intact. A deep irrelevant field then drops out of its
+    # event (see _stringify) instead of taking the whole event, or every
+    # event in a JSON array, with it. Text within the cap is returned
+    # unchanged, so ordinary exports parse exactly as before. Invalid JSON
+    # stays invalid: the caller still sees its ValueError.
+    if not _json_depth_exceeds(text):
+        return text
+    out: list[str] = []
+    depth = 0
+    skipping = 0
+    in_string = False
+    escaped = False
+    for ch in text:
+        if skipping:
+            if in_string:
+                if escaped:
+                    escaped = False
+                elif ch == "\\":
+                    escaped = True
+                elif ch == '"':
+                    in_string = False
+            elif ch == '"':
+                in_string = True
+            elif ch in "[{":
+                skipping += 1
+            elif ch in "]}":
+                skipping -= 1
+            continue
+        if in_string:
+            out.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+        elif ch == '"':
+            in_string = True
+            out.append(ch)
+        elif ch in "[{":
+            if depth >= _JSON_MAX_DEPTH:
+                out.append("null")
+                skipping = 1
+            else:
+                depth += 1
+                out.append(ch)
+        elif ch in "]}":
+            if depth:
+                depth -= 1
+            out.append(ch)
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
 def _parse_json_text(text: str, source_file: str, result: ParseResult) -> None:
     stripped = text.strip()
     if not stripped:
         result.errors.append(f"{source_file}: empty file")
         return
+    # Try the whole text first, truncated at the depth cap, so a deep field
+    # in one array element keeps its siblings. A text that is not one JSON
+    # value (JSONL) falls through to per-line handling, where the same
+    # truncation applies per line, so good lines around a deep field stay.
     try:
-        parsed = json.loads(stripped)
+        parsed = json.loads(_truncate_deep_json(stripped))
     except RecursionError:
         result.errors.append(f"{source_file}: JSON nesting too deep (item excluded)")
         return
     except ValueError:
         parsed = None
-        ok_lines = 0
-        for line_no, line in enumerate(stripped.splitlines(), 1):
-            if not line.strip():
-                continue
-            try:
-                item = json.loads(line)
-            except RecursionError:
-                result.errors.append(
-                    f"{source_file}:{line_no}: JSON nesting too deep (line excluded)"
-                )
-                continue
-            except ValueError:
-                result.errors.append(f"{source_file}:{line_no}: invalid JSON (line excluded)")
-                continue
-            before = len(result.events)
-            _events_from_object(item, source_file, result)
-            ok_lines += 1 if len(result.events) > before else 0
-        if ok_lines == 0 and not result.events:
-            # per-line errors already recorded
-            pass
+    else:
+        _events_from_object(parsed, source_file, result)
         return
-    _events_from_object(parsed, source_file, result)
+    for line_no, line in enumerate(stripped.splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            item = json.loads(_truncate_deep_json(line))
+        except RecursionError:
+            result.errors.append(
+                f"{source_file}:{line_no}: JSON nesting too deep (line excluded)"
+            )
+            continue
+        except ValueError:
+            result.errors.append(f"{source_file}:{line_no}: invalid JSON (line excluded)")
+            continue
+        _events_from_object(item, source_file, result)
 
 
 def _local(tag: str) -> str:
@@ -390,7 +508,7 @@ def _parse_xml_text(text: str, source_file: str, result: ParseResult) -> None:
         return
     try:
         root = ET.fromstring(body.encode("utf-8", errors="replace"))
-    except (ET.ParseError, UnicodeError, ValueError) as exc:
+    except (ET.ParseError, UnicodeError, ValueError, RecursionError) as exc:
         result.errors.append(f"{source_file}: invalid XML ({exc})")
         return
     event_elems = [el for el in root.iter() if _local(el.tag) == "Event"]
@@ -466,15 +584,32 @@ def _parse_csv_text(text: str, source_file: str, result: ParseResult) -> None:
     if counts[best] > counts[","]:
         delimiter = best
     reader = csv.DictReader(io.StringIO(text), delimiter=delimiter)
-    if not reader.fieldnames:
+    try:
+        # Reading the header can itself raise csv.Error (an oversized
+        # header field, a NUL byte), so it belongs inside the same guard
+        # as the row loop below, not ahead of it.
+        fieldnames = reader.fieldnames
+    except csv.Error as exc:
+        result.errors.append(f"{source_file}: invalid CSV ({exc})")
+        return
+    if not fieldnames:
         result.errors.append(f"{source_file}: CSV has no header row")
         return
+    def _cell_text(cell: object) -> str:
+        # DictReader puts surplus columns in a list under the None key, so
+        # a cell value is not always a string.
+        if isinstance(cell, list):
+            return "".join(str(c or "") for c in cell)
+        return str(cell or "")
+
     try:
         for row_no, row in enumerate(reader, 2):
-            if not row or all(not (v or "").strip() for v in row.values()):
+            if not row or all(not _cell_text(v).strip() for v in row.values()):
                 continue
             fields = {
-                _canonical(str(k)): _clean_field(v or "") for k, v in row.items() if k is not None
+                _canonical(str(k)): _clean_field(_cell_text(v))
+                for k, v in row.items()
+                if k is not None
             }
             order = len(result.events) + len(result.errors)
             try:
@@ -489,7 +624,9 @@ def _parse_csv_text(text: str, source_file: str, result: ParseResult) -> None:
 def _parse_evtx_file(path: Path, result: ParseResult) -> None:
     try:
         from Evtx.Evtx import Evtx  # type: ignore[import-untyped]
-    except ImportError as exc:
+    except Exception as exc:
+        # A broken optional install is still an input error for the caller,
+        # not a traceback: the message says how to fix or work around it.
         raise InputError(
             f"{path.name}: reading binary .evtx needs the optional python-evtx "
             'package. Install with: pip install "first15[evtx]" '
@@ -498,7 +635,10 @@ def _parse_evtx_file(path: Path, result: ParseResult) -> None:
     try:
         with path.open("rb") as handle:
             for record in Evtx(handle).records():
-                _parse_xml_text(record.xml(), str(path), result)
+                xml_text = record.xml()
+                if isinstance(xml_text, bytes):
+                    xml_text = xml_text.decode("utf-8", errors="replace")
+                _parse_xml_text(xml_text, str(path), result)
     except InputError:
         raise
     except Exception as exc:  # corrupt evtx should be one clear error
@@ -512,12 +652,25 @@ def _expand_inputs(paths: list[str]) -> list[tuple[Path, bool]]:
     files: list[tuple[Path, bool]] = []
     for raw in paths:
         path = Path(raw)
-        if not path.exists():
+        try:
+            exists = path.exists()
+        except (OSError, ValueError):
+            exists = False
+        if not exists:
             raise InputError(f"input not found: {raw}")
-        if path.is_dir():
-            found = sorted(
-                p for p in path.iterdir() if p.is_file() and p.suffix.lower() in _SUPPORTED
-            )
+        try:
+            is_dir = path.is_dir()
+        except (OSError, ValueError):
+            is_dir = False
+        if is_dir:
+            try:
+                found = sorted(
+                    p
+                    for p in path.iterdir()
+                    if p.is_file() and p.suffix.lower() in _SUPPORTED
+                )
+            except OSError as exc:
+                raise InputError(f"cannot read directory: {raw}: {exc}") from exc
             if not found:
                 raise InputError(f"no supported event files in directory: {raw}")
             files.extend((p, False) for p in found)

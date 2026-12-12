@@ -190,7 +190,12 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.output:
         try:
-            Path(args.output).write_text(text.rstrip() + "\n", encoding="utf-8")
+            Path(args.output).write_text(
+                text.rstrip() + "\n",
+                encoding="utf-8",
+                errors="backslashreplace",
+                newline="\n",
+            )
         except OSError as exc:
             print(f"error: cannot write output: {exc}", file=sys.stderr)
             return 2
